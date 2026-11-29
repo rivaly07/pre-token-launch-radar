@@ -179,6 +179,26 @@ export interface RadarData {
 }
 
 import { buildEvidence, type Evidence } from './evidence.ts';
+// The scoring core lives in dashboard/model.js: main.ts and the page share one implementation,
+// so the code behind every number on the board ships inside dashboard/ where the dossier reads it.
+import {
+  MODEL_VERSION,
+  IMPLIES_MAX,
+  TVL_MULT_CAP,
+  clamp,
+  median,
+  percentile,
+  ageYears,
+  fitSizeCurve,
+  sizeCurve,
+  computePremiums,
+  forwardTVL,
+  maturityFactor,
+  computeLaunchOdds,
+  launchOdds,
+  rangeBounds,
+  impliedValue,
+} from '../dashboard/model.js';
 
 export class SnapshotError extends Error {
   constructor(message: string) {
@@ -189,7 +209,6 @@ export class SnapshotError extends Error {
 
 // -------------------------------------------------------------------- constants
 
-export const MODEL_VERSION = 'launch-radar-2.0';
 const OOS_STEP = 4;
 const HORIZON_YEARS = 2.0;
 const MIN_TRANSACTIONS = 6;
@@ -197,8 +216,6 @@ const WEEKLY_TOUCHES = 12;
 const TOTAL_TRANSACTIONS = MIN_TRANSACTIONS + WEEKLY_TOUCHES;
 const DROP_SHARES = [0.035, 0.07, 0.14];
 const DEPOSIT_TIERS = [1000, 3100, 10000];
-const IMPLIES_MAX = 1_500_000_000;
-const TVL_MULT_CAP = 4;
 
 const NAMED_SETASIDE = new Set([
   'CEX',
@@ -237,10 +254,6 @@ function roundN(n: number, d: number): number {
   return Math.round(n * p) / p;
 }
 
-function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
-}
-
 /** Age in days; null when listed_at is absent. */
 export function ageDays(asOf: string, listedAt: string | null): number | null {
   if (listedAt === null) return null;
@@ -248,32 +261,6 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
   const b = Date.parse(`${listedAt}T00:00:00Z`);
   if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
   return Math.max(0, Math.floor((a - b) / DAY_MS));
-}
-
-/** Age in years; null when listed_at is absent. */
-function ageYears(asOf: string, listedAt: string | null): number | null {
-  if (listedAt === null) return null;
-  const a = Date.parse(`${asOf}T00:00:00Z`);
-  const b = Date.parse(`${listedAt}T00:00:00Z`);
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
-  return Math.max(0, (a - b) / (365.25 * DAY_MS));
-}
-
-function median(arr: number[]): number {
-  const s = [...arr].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 !== 0 ? s[m]! : (s[m - 1]! + s[m]!) / 2;
-}
-
-/** Linear-interpolation percentile (numpy default) on a sorted array. */
-function percentile(sorted: number[], q: number): number {
-  const n = sorted.length;
-  if (n === 0) return 0;
-  if (n === 1) return sorted[0]!;
-  const i = q * (n - 1);
-  const lo = Math.floor(i);
-  const hi = Math.min(lo + 1, n - 1);
-  return sorted[lo]! + (sorted[hi]! - sorted[lo]!) * (i - lo);
 }
 
 // -------------------------------------------------------------------- classification
@@ -293,37 +280,6 @@ function setAsideReason(p: SnapshotProtocol): string | null {
 }
 
 // -------------------------------------------------------------------- size curve
-
-/** OLS of log(mcap) on log(tvl). Returns { intercept, exponent, n }. */
-function fitSizeCurve(comparables: SnapshotProtocol[]): { a: number; b: number; n: number } {
-  const xs: number[] = [];
-  const ys: number[] = [];
-  for (const p of comparables) {
-    const tvl = p.tvl_usd;
-    const mcap = p.mcap_usd;
-    if (tvl && tvl > 0 && mcap && mcap > 0) {
-      xs.push(Math.log(tvl));
-      ys.push(Math.log(mcap));
-    }
-  }
-  const n = xs.length;
-  const mx = xs.reduce((s, v) => s + v, 0) / n;
-  const my = ys.reduce((s, v) => s + v, 0) / n;
-  let sxx = 0, sxy = 0;
-  for (let i = 0; i < n; i++) {
-    const dx = xs[i]! - mx;
-    sxx += dx * dx;
-    sxy += dx * (ys[i]! - my);
-  }
-  const b = sxy / sxx;
-  const a = my - b * mx;
-  return { a, b, n };
-}
-
-/** Predicted mcap from TVL using the size curve. */
-function sizeCurve(tvl: number, a: number, b: number): number {
-  return Math.exp(a + b * Math.log(tvl));
-}
 
 /** Median absolute percentage error of the curve vs actual. */
 function curveAPE(comparables: SnapshotProtocol[], a: number, b: number): number {
@@ -359,153 +315,11 @@ function flatAPE(comparables: SnapshotProtocol[]): number {
 
 // -------------------------------------------------------------------- category premium
 
-/**
- * Category premium with shrinkage: median log-residual of the category's
- * comparables, shrunk toward 0 for thin categories.
- * w = n/(n+5).  Premium = exp(w * median_residual).
- * Fall back to global premium when n < 5.
- */
-function computePremiums(
-  comparables: SnapshotProtocol[],
-  a: number,
-  b: number,
-): { premiums: Map<string, { value: number; n: number }>; global: number } {
-  // Global median residual
-  const allRes: number[] = [];
-  const catRes: Map<string, number[]> = new Map();
-
-  for (const p of comparables) {
-    const tvl = p.tvl_usd;
-    const mcap = p.mcap_usd;
-    if (tvl && tvl > 0 && mcap && mcap > 0) {
-      const r = Math.log(mcap) - (a + b * Math.log(tvl));
-      allRes.push(r);
-      const cat = p.category ?? 'Unknown';
-      if (!catRes.has(cat)) catRes.set(cat, []);
-      catRes.get(cat)!.push(r);
-    }
-  }
-
-  const globalRes = median(allRes);
-  const global = Math.exp(globalRes);
-
-  const premiums = new Map<string, { value: number; n: number }>();
-  for (const [cat, residuals] of catRes) {
-    const n = residuals.length;
-    if (n < 5) {
-      premiums.set(cat, { value: global, n });
-      continue;
-    }
-    const med = median(residuals);
-    const w = n / (n + 5);
-    const premium = Math.exp(w * med);
-    premiums.set(cat, { value: premium, n });
-  }
-  return { premiums, global };
-}
-
 // -------------------------------------------------------------------- growth
-
-/** forward_tvl = tvl * (1 + clamp(change_7d, -20, +20) / 100). */
-function forwardTVL(tvl: number, change7d: number | null): number {
-  const raw = finite(change7d, 0);
-  const growth = clamp(raw, -20, 20);
-  return tvl * (1 + growth / 100);
-}
 
 // -------------------------------------------------------------------- maturity
 
-/**
- * maturity = 0.85 + 0.15 * min(age_years, 3) / 3
- * null listed_at -> 1.0 (treat as fully mature, "not tracked")
- */
-function maturityFactor(asOf: string, listedAt: string | null): number {
-  const ageY = ageYears(asOf, listedAt);
-  if (ageY === null) return 1.0;
-  return 0.85 + 0.15 * Math.min(ageY, 3) / 3;
-}
-
 // -------------------------------------------------------------------- launch odds
-
-/**
- * Hazard model: lambda = (# protocols with token) / (sum of years tracked)
- * per category, shrunk toward global lambda for thin categories.
- * odds = 1 - exp(-lambda * horizon)
- */
-function computeLaunchOdds(
-  protocols: SnapshotProtocol[],
-  asOf: string,
-): {
-  global: number;
-  hazards: Map<string, { lambda: number; peers: number; years: number }>;
-} {
-  const allProtos: SnapshotProtocol[] = [];
-  const catProtos: Map<string, SnapshotProtocol[]> = new Map();
-
-  for (const p of protocols) {
-    const hasToken = p.gecko_id !== null || p.symbol !== null;
-    if (hasToken) {
-      allProtos.push(p);
-      const cat = p.category ?? 'Unknown';
-      if (!catProtos.has(cat)) catProtos.set(cat, []);
-      catProtos.get(cat)!.push(p);
-    }
-  }
-
-  function yearsTracked(protos: SnapshotProtocol[]): number {
-    let total = 0;
-    for (const p of protos) {
-      const y = ageYears(asOf, p.listed_at);
-      if (y !== null) total += y;
-    }
-    return total;
-  }
-
-  const totalYears = yearsTracked(allProtos);
-  const globalLambda = totalYears > 0 ? allProtos.length / totalYears : 0.05;
-
-  const hazards = new Map<string, { lambda: number; peers: number; years: number }>();
-  for (const [cat, protos] of catProtos) {
-    const catYears = yearsTracked(protos);
-    const catLambda = catYears > 0 ? protos.length / catYears : globalLambda;
-    hazards.set(cat, {
-      lambda: catLambda,
-      peers: protos.length,
-      years: catYears,
-    });
-  }
-  return { global: globalLambda, hazards };
-}
-
-/**
- * Compute launch odds for a protocol, blending thin-category hazards
- * toward global lambda.
- */
-function launchOdds(
-  category: string | null,
-  hazards: Map<string, { lambda: number; peers: number; years: number }>,
-  globalLambda: number,
-): { odds: number; lambda: number; peers: number; yearsToLaunch: number } {
-  const cat = category ?? 'Unknown';
-  const h = hazards.get(cat);
-  let lambda: number;
-  let peers: number;
-  if (h) {
-    const n = h.peers;
-    // Shrink in log space: w = n/(n+5)
-    const w = n / (n + 5);
-    const logLambda = w * Math.log(h.lambda) + (1 - w) * Math.log(globalLambda);
-    lambda = Math.exp(logLambda);
-    peers = n;
-  } else {
-    // No peers in category: use global
-    lambda = globalLambda;
-    peers = 0;
-  }
-  const odds = clamp(1 - Math.exp(-lambda * HORIZON_YEARS), 0.02, 0.92);
-  const yearsToLaunch = lambda > 0 ? 1 / lambda : 999;
-  return { odds, lambda, peers, yearsToLaunch };
-}
 
 // -------------------------------------------------------------------- range
 
@@ -521,14 +335,6 @@ function computeRangeQuantiles(comparables: SnapshotProtocol[], a: number, b: nu
   }
   residuals.sort((a, b) => a - b);
   return residuals;
-}
-
-/** Low/high bounds: implied * exp(quantile(residuals, q)). */
-function rangeBounds(implied: number, sortedRes: number[], qLo: number, qHi: number): { lo: number; hi: number } {
-  return {
-    lo: implied * Math.exp(percentile(sortedRes, qLo)),
-    hi: implied * Math.exp(percentile(sortedRes, qHi)),
-  };
 }
 
 // -------------------------------------------------------------------- OOS check
@@ -921,22 +727,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       chains: p.chains.length,
       premium: catPrem,
     });
-    let rawImplied = valIfLaunch * odds;
-
-    // Clamp
-    let clamped = false;
-    let clampReason: string | null = null;
-    if (rawImplied > IMPLIES_MAX) {
-      rawImplied = IMPLIES_MAX;
-      clamped = true;
-      clampReason = 'exceeded $1.5B cap';
-    }
-    const tvlMult = rawImplied / p.tvl_usd;
-    if (tvlMult > TVL_MULT_CAP) {
-      rawImplied = p.tvl_usd * TVL_MULT_CAP;
-      clamped = true;
-      clampReason = clampReason ? clampReason + '; exceeded 4x TVL' : 'exceeded 4x TVL';
-    }
+    // One composition call, in dashboard/model.js: curve * premium * maturity * odds, then the caps.
+    const valueIfLaunch = valIfLaunch * odds;
+    const { raw: rawImplied, clamped, clampReason } = impliedValue(valueIfLaunch, p.tvl_usd);
 
     const implied = Math.max(1, Math.round(rawImplied));
 
