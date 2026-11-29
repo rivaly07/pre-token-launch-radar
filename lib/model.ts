@@ -156,10 +156,29 @@ export interface RadarData {
   range_p50: number;
   range_p75: number;
   range_p90: number;
+  below_floor_size: number;
+  evidence: {
+    kept: { premium: boolean; growth: boolean; maturity: boolean };
+    value_ladder: { term: string; loo: number; wf: number; loo_pct: number; wf_pct: number; kept: boolean; control: boolean; note: string }[];
+    odds_ladder: { term: string; loo: number; wf: number; kept: boolean; note: string }[];
+    band_p25: number;
+    band_p90: number;
+    base_rate: number;
+    a_ref_years: number;
+    comparables: number;
+    folds_loo: number;
+    folds_wf: number;
+    odds_rows: number;
+    odds_features: string[];
+    odds_weights: number[];
+    claims: { id: string; claim: string; value: string; pass: boolean }[];
+  };
   rows: RadarRow[];
   live: LiveRow[];
   comparables: Comparable[];
 }
+
+import { buildEvidence, type Evidence } from './evidence.ts';
 
 export class SnapshotError extends Error {
   constructor(message: string) {
@@ -170,7 +189,7 @@ export class SnapshotError extends Error {
 
 // -------------------------------------------------------------------- constants
 
-export const MODEL_VERSION = 'launch-radar-1.0';
+export const MODEL_VERSION = 'launch-radar-2.0';
 const OOS_STEP = 4;
 const HORIZON_YEARS = 2.0;
 const MIN_TRANSACTIONS = 6;
@@ -821,6 +840,23 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   // --- OOS check ---
   const oos = outOfSample(comparables);
 
+  // --- The evidence layer: every term above is re-fitted inside blind folds and kept or dropped on that
+  //     result, and the launch odds come from a hazard fitted on the protocols' own launch record. ---
+  const evidence = buildEvidence({
+    asOf: as_of,
+    protocols: protocols.map((p) => ({
+      slug: p.slug,
+      name: p.name,
+      category: p.category,
+      tvl: p.tvl_usd,
+      mcap: p.mcap_usd ?? 0,
+      change7d: p.change_7d,
+      ageYears: ageYears(as_of, p.listed_at),
+      chains: p.chains.length,
+      hasToken: p.gecko_id !== null || p.symbol !== null,
+    })),
+  });
+
   // --- Score candidates ---
   type Scored = {
     p: SnapshotProtocol;
@@ -866,10 +902,25 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     const catPrem = premium ? premium.value : globalPremium;
     const catN = premium ? premium.n : 0;
 
-    const curveOut = sizeCurve(fwd, a, b);
-    const valIfLaunch = curveOut * catPrem * mat;
+    // Terms the blind folds dropped are priced at 1.0 here: the board must not use what the tests refused.
+    const fwdUsed = evidence.kept.growth ? fwd : p.tvl_usd;
+    const catPremUsed = evidence.kept.premium ? catPrem : 1;
+    const matUsed = evidence.kept.maturity ? mat : 1;
+    const curveOut = sizeCurve(fwdUsed, a, b);
+    const valIfLaunch = curveOut * catPremUsed * matUsed;
 
-    const { odds, lambda, peers, yearsToLaunch } = launchOdds(cat, hazards, globalLambda);
+    // The peer hazard stays on the row as a cross-check; the odds the board uses come from the fitted model.
+    const hazard = launchOdds(cat, hazards, globalLambda);
+    const lambda = hazard.lambda;
+    const peers = hazard.peers;
+    const yearsToLaunch = hazard.yearsToLaunch;
+    const odds = evidence.oddsFor({
+      tvl: p.tvl_usd,
+      ageYears: ageYears(as_of, p.listed_at),
+      change7d: p.change_7d,
+      chains: p.chains.length,
+      premium: catPrem,
+    });
     let rawImplied = valIfLaunch * odds;
 
     // Clamp
@@ -1050,9 +1101,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       model: {
         size_curve_intercept: roundN(a, 4),
         size_curve_exponent: roundN(b, 4),
-        growth_pct: roundN(s.growthPct, 4),
-        growth_multiplier: roundN(s.growthMult, 4),
-        maturity_multiplier: roundN(s.matMult, 4),
+        growth_pct: roundN(evidence.kept.growth ? s.growthPct : 0, 4),
+        growth_multiplier: roundN(evidence.kept.growth ? s.growthMult : 1, 4),
+        maturity_multiplier: roundN(evidence.kept.maturity ? s.matMult : 1, 4),
         age_days: s.ageDays,
         clamped: s.clamped,
         clamp_reason: s.clampReason,
@@ -1117,6 +1168,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     watchlist_size: watchlist.length,
     board_size: board.length,
     early_size: earlySize,
+    below_floor_size: earlySize,
     off_list_size: offListSize,
     live_size: live.length,
     total_implied_value: totalImplied,
@@ -1139,6 +1191,26 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     range_p50: roundN(Math.exp(percentile(sortedRes, 0.5)), 4),
     range_p75: roundN(Math.exp(percentile(sortedRes, 0.75)), 4),
     range_p90: roundN(Math.exp(percentile(sortedRes, 0.9)), 4),
+    evidence: {
+      kept: evidence.kept,
+      value_ladder: evidence.valueLadder.map((r) => ({
+        term: r.term, loo: roundN(r.loo, 4), wf: roundN(r.wf, 4),
+        loo_pct: roundN(r.looPct, 4), wf_pct: roundN(r.wfPct, 4),
+        kept: r.kept, control: r.control, note: r.note,
+      })),
+      odds_ladder: evidence.oddsLadder.map((r) => ({ term: r.term, loo: roundN(r.loo, 5), wf: roundN(r.wf, 5), kept: r.kept, note: r.note })),
+      band_p25: roundN(evidence.bandP25, 4),
+      band_p90: roundN(evidence.bandP90, 4),
+      base_rate: roundN(evidence.baseRate, 4),
+      a_ref_years: roundN(evidence.aRefYears, 3),
+      comparables: evidence.comparables,
+      folds_loo: evidence.foldsLoo,
+      folds_wf: evidence.foldsWf,
+      odds_rows: evidence.oddsRows,
+      odds_features: evidence.oddsModel.features,
+      odds_weights: evidence.oddsModel.weights.map((w) => roundN(w, 4)),
+      claims: evidence.claims,
+    },
     rows: radarRows,
     live,
     comparables: compList,

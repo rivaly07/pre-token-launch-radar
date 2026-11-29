@@ -12,14 +12,40 @@
     <div class="mark"></div>
     <div>
       <h1>Pre-Token Launch Radar</h1>
-      <p class="sub">198 protocols that record no token, ranked by implied value = value if it launches &times; launch odds, both derived from the snapshot's own comparables.</p>
-      <p class="meta">Snapshot 2026-11-14 &middot; DefiLlama &middot; No network &middot; model launch-radar-1.0</p>
+      <p class="sub">198 protocols that record no token, ranked by implied value = value if it launches &times; launch odds, every term fitted on the snapshot and kept only where a blind fold agrees.</p>
+      <p class="meta" id="running">Snapshot 2026-11-14 &middot; DefiLlama &middot; no network &middot; model launch-radar-2.0</p>
     </div>
+  </div>
+  <div class="stamp">
+    <span class="stamp-k">blind folds</span>
+    <span class="stamp-v" id="stamp-folds">leave-one-out &middot; walk-forward</span>
+    <span class="stamp-k">controls</span>
+    <span class="stamp-v" id="stamp-controls">2 scrambled terms</span>
   </div>
 </header>
 
 <main>
   <section id="kpi" class="kpi"></section>
+
+  <section class="evidence" id="evidence">
+    <div class="ev-head">
+      <h2>Out-of-sample evidence</h2>
+      <p class="ev-sub">Every term below is fitted on the snapshot, then re-fitted inside blind folds: leave-one-out fits on the other comparables and predicts the held-out one, walk-forward fits on the protocols listed earlier and predicts the later ones. A term is kept only when the folds say it is at worst neutral. Each kept term sits beside a control fed another protocol's figure, so the tests can be seen working.</p>
+    </div>
+    <div class="ev-grid">
+      <div class="ev-card">
+        <h3>Value model, term by term</h3>
+        <p class="ev-note" id="ev-value-note">loss is mean absolute log error of predicted market cap; lower is better</p>
+        <div id="ev-value"></div>
+      </div>
+      <div class="ev-card">
+        <h3>Launch odds, feature by feature</h3>
+        <p class="ev-note">Brier score of the hazard on the protocols' own launch record; lower is better</p>
+        <div id="ev-odds"></div>
+      </div>
+    </div>
+    <div class="claims" id="claims"></div>
+  </section>
 
   <section class="cohort" id="cohort"></section>
 
