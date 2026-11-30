@@ -249,3 +249,63 @@ are independent -- the first row of the board is a MARGINAL and its last is a FA
 13,081,260.766 * 0.8613475648 * 0.923238 = 10,402,590, and 10,402,590 * 0.5519616 = the printed
 5,741,830. It is MARGINAL on one clause: share 1,000 / 70,717,524, airdrop $5.6836, fees $0.90 (Base
 gas 0.05 * 18), net EV $4.7836. The airdrop does clear twice the gas; the net misses $5 by $0.22.
+
+
+## Two plans, exactly as the board carries them
+
+`out/board.json` keeps each row's `farm_steps` as an array of sentences, and `renderDetail()` in
+`dashboard/app.js` prints them as an `<ol>`, one `<li>` per element, nothing added or dropped. Both
+blocks below are those arrays copied unchanged, and byte-identical to the same rows in `out/data.js`.
+Each plan is **seven** steps, and every step states its own cost and its own time. §"The farm plan"
+above prices a plan from three quantities (deposit, drop share, gas) that the steps restate; the
+steps are seven, not three.
+
+**`plume-vaults`** — implied value 17218388 (`$17.22M`), net EV 5.34 (prints `$5`), verdict **FARM**, rank 10, TVL 211537977.
+
+1. Set up a dedicated burner wallet on Solana for Plume Vaults. Fund it with at least $1001 to cover the deposit and all gas. Cost: ~$0 in initial gas. Time: 10 minutes.
+2. Connect your wallet to Plume Vaults on Solana. The protocol has $212M TVL and is pre-token. Deposit $1000 USDC into the deepest pool or highest-liquidity position. Cost: $1000 locked + ~$0.02 gas. Time: 15 minutes.
+3. Repeat one qualifying action weekly for 12 weeks: supply/borrow, swap, or provide liquidity. On Solana, each touch costs ~$0.02 gas. Cost: ~$0.24 total gas over 12 weeks. Time: ~5 minutes per week.
+4. Keep the position open for at least 90 days. The longer the position, the more snapshot rounds capture the activity. If TVL drops below $148,076,584, consider withdrawing to avoid rug risk. Cost: opportunity cost on $1000 deposit. Time: 90 days.
+5. Review Plume Vaults at 197 days for any token announcement or points program launch. The estimated time to launch is 2 years based on category peers. Cost: free research. Time: 30 minutes.
+6. Exit when: (a) Plume Vaults announces its token launch or TGE date, (b) TVL falls below 70% of the snapshot value ($148,076,584), or (c) the protocol pauses deposits. Claim any rewards only from links on Plume Vaults's official channels. Cost: ~$0.06 for exit transactions. Time: 15 minutes.
+7. At-risk amount: $0.36 in gas. Expected airdrop share: ~$5.70 (net EV ~$5.34). This is a model estimate, not a guarantee.
+
+**`chain-fusion`** — implied value 4953861 (`$4.95M`), net EV 8.23 (prints `$8`), verdict **MARGINAL**, rank 58, TVL 20121715.
+
+1. Set up a dedicated burner wallet on Bitcoin for Chain Fusion. Fund it with at least $1009 to cover the deposit and all gas. Cost: ~$10 in initial gas. Time: 10 minutes.
+2. Connect your wallet to Chain Fusion on Bitcoin. TVL is $20.1M, making this a high-share position relative to pool size. Deposit $1000 USDC into the deepest pool or highest-liquidity position. Cost: $1000 locked + ~$0.50 gas. Time: 15 minutes.
+3. Repeat one qualifying action weekly for 12 weeks: supply/borrow, swap, or provide liquidity. On Bitcoin, each touch costs ~$0.50 gas. Cost: ~$6.00 total gas over 12 weeks. Time: ~5 minutes per week.
+4. Keep the position open for at least 60 days. The longer the position, the more snapshot rounds capture the activity. If TVL drops below $14,085,201, consider withdrawing to avoid rug risk. Cost: opportunity cost on $1000 deposit. Time: 60 days.
+5. Review Chain Fusion at 202 days for any token announcement or points program launch. The estimated time to launch is 2 years based on category peers. Cost: free research. Time: 30 minutes.
+6. Exit when: (a) Chain Fusion announces its token launch or TGE date, (b) TVL falls below 70% of the snapshot value ($14,085,201), or (c) the protocol pauses deposits. Claim any rewards only from links on Chain Fusion's official channels. Cost: ~$1.50 for exit transactions. Time: 15 minutes.
+7. Net EV is positive but marginal ($8.23). At-risk: $9.00 in gas. Only proceed if the protocol has a strong track record.
+
+It is the highest MARGINAL on the board, and the proof that FARM's second clause binds: net EV $8.23
+clears $5, but a $1,000 / 7% airdrop of $17.23 against $9.00 of fees is 1.91x, under the 2x asked for.
+
+
+## What the three screenshots show
+
+**`1-board.jpg`** — the unfiltered board, `init()` with no query params. Six cards from
+`renderKPI()`: `198` Ranked (`40 watchlist · 20 off list · 138 below floor`), `$1.07B` Implied value
+in view (`median $3.33M · range $14.58M–$192.61M on rank 1`), two blind scores, `FARM 71` (`MARGINAL
+64 · SKIP 63`). Then `renderCohort()`'s bar over 758 protocols, `renderEvidence()`'s two ladders and
+six claims, the tabs, and `renderTable()` from rank 1 with its countline `198 of 198 rows · $1.07B
+implied in view · sorted by # ascending`. NET EV reads `$1` because that row holds $0.83 and `fmt`
+rounds whole dollars under $1,000; `netPerHour` divides by `HOURS=12`, so NET/H reads `$0`.
+
+**`2-detail.jpg`** — `?mode=detail&slug=plume-vaults`: `openDetail()` into `renderDetail()`, on the
+FARM row quoted above. `.d-head` gives rank 10, RWA, five chains, range rank, verdict chip.
+`.d-barbox` sizes four bars from the p10/p25/p75/p90 fields; `.d-value` prints `$17.22M` over `P10
+$1.11M · P25 $5.36M · P75 $70.77M · P90 $146.08M`. `.d-made` holds the eight terms that build it,
+among them size curve $23.21M off forward TVL $205.02M, category premium 1.321x from 9 peers,
+maturity 0.95x over 749 days, value if it launches $29.20M, odds 59.0% (peer lam 0.463/y over 17).
+Then comparables, the farm table (Solana at $0.02/tx over 18 transactions, deposits
+$1,000/$3,100/$10,000), and `Farm plan — 7 steps, $5 net on a $3,100 position, $0 per hour of work`
+over the seven steps above. That $3,100 is a literal in `renderDetail()`, the middle deposit, not
+the $1,001 step 1 asks for.
+
+**`3-filtered.jpg`** — `?mode=filter&verdict=FARM`. `filtered()` keeps `verdict==='FARM'`, the
+countline reads `71 of 198 rows · $241.99M implied in view · sorted by # ascending` (71 is
+`R.farm_count`, $241.99M is those rows' `implied_value_usd` summed). First four: #10 plume-vaults,
+#31 ipor-fusion, #32 ember, #36 manta-cedefi — rank 1 is MARGINAL, so the FARM set starts at rank 10.
