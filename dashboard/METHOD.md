@@ -86,11 +86,9 @@ Odds ladder, Brier: base rate 0.24827 fold / 0.26473 window, plus age 0.22173 / 
 family 0.22098 / 0.22599, while permuted age scores 0.2595 against 0.2210. Size, growth and chain
 count were tested and dropped (0.24817, 0.22184, 0.22237).
 
-Held-out size check with every fourth comparable dropped: median absolute ratio miss 0.9019 for
-the curve against 0.9878 for a flat mcap/TVL multiple, ratio 0.913, and on that split 0.375 of
-actual caps land inside the printed P25-P75 band, 0.625 inside P10-P90. In-sample mean absolute
-ratio error is 0.8478 against 0.9011 flat. The evidence fold bands put 50% inside
-P25-P75 (band_p25 0.5) and 78.91% inside P10-P90 (band_p90 0.7891), a different split.
+The evidence fold bands put 50% inside P25-P75 (band_p25 0.5) and 78.91% inside P10-P90
+(band_p90 0.7891), on the fold split. The held-out split of the same question, and what its coverage
+says, are measured below.
 
 ## Three worked examples, from out/board.json
 
@@ -126,3 +124,128 @@ minutes per step over a 90-day hold, with a review date from the days-to-launch 
 implies. The expected share is deposit / (TVL + deposit), the airdrop is drop share *
 implied value * share, fees are gas * 18, and net EV is airdrop minus fees: plume-vaults at the
 1,000 tier expects $5.70 and nets $5.34 over $0.36 of gas.
+
+## What the model measured on itself
+
+Every figure below is printed into `out/data.js`; none of it is a forecast the entry did not test.
+
+**Out-of-sample miss: `oos_curve_miss` 0.9019 against `oos_flat_miss` 0.9878, `oos_ratio` 0.913.**
+The 128 comparables are sorted by slug and every fourth is held out (32 rows); the power law is
+refit by OLS on the other 96, and each held-out cap is predicted from its own TVL alone, with no
+premium, growth, maturity or odds term. `oos_curve_miss` is the median |predicted / actual - 1| over
+those 32 rows, so the typical held-out cap is missed by about 90%. The flat baseline is the same 32
+rows with the curve replaced by one number -- the median mcap/TVL multiple of the 96 training rows,
+applied to each held-out TVL -- and its median miss is 0.9878. `oos_ratio` is 0.9019 / 0.9878 =
+0.913. That ratio is the entry's actual claim, and it is a small one: the curve misses 9% less than
+a flat multiple fitted on the same rows. It shows ln(TVL) carries information a constant multiple
+does not; it does not show the curve is accurate.
+
+**In-sample miss: `curve_ape` 0.8478 against `flat_ape` 0.9011.** The same two statistics over all
+128, with the fit and the error measured on the same rows. 0.8478 is optimistic by construction --
+it is 0.054 better than the held-out 0.9019 -- so 0.9019, not 0.8478, is the number to quote as
+this model's accuracy. The pair is on the page because the spacing between the two is the size of
+the fit's self-favour.
+
+**Interval coverage: `range_p25_coverage` 0.375, `range_p90_coverage` 0.625.** The printed bands are
+`implied * exp(residual quantile)`, so P25-P75 is meant to hold half the caps and P10-P90 eight in
+ten. On the same 32 held-out rows 12 land inside P25-P75 (0.375) and 20 inside P10-P90 (0.625): both
+below nominal, the 80% band badly so. This is the weakest figure the entry ships, and it says the
+bands are too tight out of sample -- read `implied_low_p25` to `implied_high_p75` as a narrow spread
+around the estimate, not as a 50% interval and never as a floor. The evidence folds' own band check,
+on a different split, reports `band_p25` 0.5 and `band_p90` 0.7891, near nominal; the two splits
+disagree, and where they do the entry reports the worse one.
+
+**What none of this shows.** One snapshot, one deterministic split (every fourth by slug, not a
+repeated random one), 32 held-out rows; the miss is a factor of about two, not a price; the target is
+an existing token's market cap, so no protocol's real launch has yet been observed; and the held-out
+test exercises the size curve alone, while the premium, maturity and odds terms that move a row most
+are judged only by the blind folds above. Nothing here validates the farm plans or their expected
+value.
+
+## How a protocol with a token is kept out
+
+Two gates, in this order.
+
+The token gate: `isPreToken` means mcap, `gecko_id` and `symbol` are all null, and a protocol
+recording any of the three is treated as already trading and never scored. 416 of the 758 do.
+`with_token_with_cap` 144 have a market cap and feed the curve as comparables; `with_token_no_cap`
+272 have none and are counted only in the launch-rate hazard.
+
+The class gate comes second, and only ever sees the 342 protocols with no token at all:
+`setaside_count` 144 are set aside by class and the remaining `candidates_count` 198 become rows,
+which is `board_size` 198. `setaside_breakdown`, and why each class is out:
+
+| class | rows | why it is set aside |
+| --- | --- | --- |
+| CEX | 42 | TVL is customer custody, not an asset the exchange's token is priced off |
+| Liquid Staking | 38 | TVL is staked ETH behind a derivative, already counted in the underlying |
+| Bridge | 28 | TVL is escrowed or in-flight collateral, moved between chains rather than put to work |
+| Canonical Bridge | 15 | the same, and the deposit is the chain's own liquidity, so its cap would price the chain twice |
+| versioned | 11 | the name ends in a version suffix (`V2`, `V3`, `1.0`), so it is a second row of a protocol already in the set |
+| wrapped/staked | 5 | the name matches `wrapped`, `staked` or `staking`: a wrapper of another protocol's claim |
+| Liquid Restaking | 3 | TVL is collateral restaked through a third party, counted at the underlying |
+| Restaked BTC | 2 | BTC restaked elsewhere; the BTC is already counted as BTC |
+
+Order matters, and the classes are not a second chance at the token gate. `OKX` is excluded by the
+token gate and never reaches the class test, so the 42 CEX rows are tokenless exchanges only. The
+198 rows are the protocols with no token that also survive the class list.
+
+Where a row sits is a separate decision from whether it is scored: the snapshot's `floor_usd`
+50,000,000 and its 40-slug watchlist sort the 198 into `watchlist_size` 40, `off_list_size` 20 (not
+watched, TVL at or above the floor) and `below_floor_size` 138 (TVL under it). 40 + 20 + 138 = 198.
+A below-floor row is still ranked and still carries a verdict; the floor orders the page, it does
+not remove anything from it.
+
+## The decision rule
+
+`verdict(netEv, airdrop, fees)` is applied to every scored row at the first deposit tier ($1,000)
+and the middle drop share (0.07) -- the three numbers the row's `net_ev_usd` and its first
+`farm_table` entry carry. share = 1,000 / (TVL + 1,000), airdrop = 0.07 * implied * share, fees =
+gas * 18 (six setup transactions plus twelve weekly touches), net EV = airdrop - fees.
+`dashboard/app.js` prints the same rule as the definition of the Net EV column.
+
+- **FARM**, `farm_count` 71: net EV >= $5 **and** airdrop >= 2 * fees.
+- **MARGINAL**, `marginal_count` 64: net EV > 0 but not FARM.
+- **SKIP**, `skip_count` 63: net EV <= 0.
+
+71 + 64 + 63 = 198 = `board_size`. Both clauses of FARM bind on this snapshot: 13 rows clear $5 and
+are still MARGINAL because the airdrop is under twice the gas -- `liminal-basis`, for one, airdrops
+$14.2219 against $9.00 of fees (0.5 gas * 18), a ratio of 1.58. The lowest FARM row nets $5.18, the
+highest MARGINAL $8.23, the highest SKIP -$0.01.
+
+What each verdict tells a reader:
+
+- **FARM** -- at $1,000 locked against a 7% drop, the expected airdrop clears $5 after every gas
+  payment, and would still clear the gas if the drop came in at half the assumed size. Gas at risk
+  runs $0.36 to $9.00. The plan on the row is worth running.
+- **MARGINAL** -- positive but under $5 over a 90-day hold on $1,000: worth it only if you already
+  use the protocol, want the points, or are running it as one wallet of several.
+- **SKIP** -- the 7% share does not cover 18 transactions of gas. The row keeps its rank and its
+  implied value; it is skipped as a farm, not as a ranking.
+
+## Three more worked examples
+
+**OKX**, CEX, kept out at the token gate. `out/data.js` carries it twice, as one of the 24 `live`
+protocols and as one of the 128 comparables: TVL 26,324,198,228, mcap_usd 1,969,858,392, listed
+2022-11-11. 1,969,858,392 / 26,324,198,228 = 0.0748 -- its token already trades at seven cents of cap
+per dollar of TVL. The deciding figure is that non-null mcap: it makes OKX one of the 144
+`with_token_with_cap`, so it is never a row, and its TVL reaches the curve only as a fitting point.
+CEX is also a set-aside class of 42, but that list only ever sees tokenless protocols.
+
+**mezzanine**, Yield, below-floor, verdict FARM, rank 198. TVL 5,851,280 is under the 50,000,000
+floor, so it prints `below-floor` -- one of the 138 -- and still ranks last of 198. Change +18.5975%,
+multiplier 1.185975, forward TVL 6,939,471.798, ln 15.752736, times b 8.227111, plus a 15.191678,
+exp 3,959,696.484, the printed `size_curve_usd` 3,959,696. Yield premium 0.8613475648 on 9
+comparables, age 18 days is 0.049281 years, maturity 0.85 + 0.15 * 0.049281 / 3 = 0.852464, so
+3,959,696.484 * 0.8613475648 * 0.852464 = 2,907,478, and 2,907,478 * 0.228991587 (printed odds
+0.229) = the printed 665,788. FARM follows: share 1,000 / 5,852,280, airdrop $7.9636, fees $0.36
+(Solana gas 0.02 * 18), net EV $7.6036, which clears $5 and clears twice the gas. Rank and verdict
+are independent -- the first row of the board is a MARGINAL and its last is a FARM.
+
+**infinifi**, Yield, watchlist, verdict MARGINAL. TVL 70,716,524, change -3.2771%, multiplier
+0.967229, forward TVL 68,399,072.792, ln 18.040870, times b 9.422125, plus a 16.386691, exp
+13,081,260.766, the printed `size_curve_usd` 13,081,261. Yield premium 0.8613475648, age 535 days is
+1.464750 years, maturity 0.85 + 0.15 * 1.464750 / 3 = 0.923238 (printed 0.9232), so
+13,081,260.766 * 0.8613475648 * 0.923238 = 10,402,590, and 10,402,590 * 0.5519616 = the printed
+5,741,830. It is MARGINAL on one clause: share 1,000 / 70,717,524, airdrop $5.6836, fees $0.90 (Base
+gas 0.05 * 18), net EV $4.7836. The airdrop does clear twice the gas; the net misses $5 by $0.22.
